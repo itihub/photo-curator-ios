@@ -1,0 +1,199 @@
+{
+  "tasks": [
+    {
+      "task_id": "db87796041de429e946ecc6b5e3de772",
+      "device_id": "fixture-device",
+      "request_id": null,
+      "name": "demo",
+      "scope": "pick",
+      "analysis_mode": "quick",
+      "batch_size": 500,
+      "created_at": 1797679652.0511818,
+      "latest": {
+        "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
+        "task_id": "db87796041de429e946ecc6b5e3de772",
+        "kind": "full",
+        "analysis_mode": "quick",
+        "source_run_id": null,
+        "prefetch_batches": 0,
+        "state": "ACTIVE",
+        "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expected": 1,
+        "received": 1,
+        "skipped": 0,
+        "created_at": 1797679652.0539002,
+        "finished_at": null,
+        "name": "demo",
+        "scope": "pick",
+        "device_id": "fixture-device",
+        "batch_size": 500,
+        "uploaded": 0,
+        "failed": 0,
+        "analyzed": 0,
+        "remaining": 1,
+        "synced": 0,
+        "status": "UPLOADING",
+        "batch_count": 1,
+        "current_batch": {
+          "number": 1,
+          "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+          "status": "UPLOADING",
+          "total_count": 1,
+          "uploaded_count": 0,
+          "failed_count": 0,
+          "processed_count": 0,
+          "error": null
+        }
+      }
+    }
+  ],
+  "run": {
+    "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
+    "task_id": "db87796041de429e946ecc6b5e3de772",
+    "kind": "full",
+    "analysis_mode": "quick",
+    "source_run_id": null,
+    "prefetch_batches": 0,
+    "state": "ACTIVE",
+    "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected": 1,
+    "received": 1,
+    "skipped": 0,
+    "created_at": 1797679652.0539002,
+    "finished_at": null,
+    "name": "demo",
+    "scope": "pick",
+    "device_id": "fixture-device",
+    "batch_size": 500,
+    "uploaded": 0,
+    "failed": 0,
+    "analyzed": 0,
+    "remaining": 1,
+    "synced": 0,
+    "status": "UPLOADING",
+    "batch_count": 1,
+    "current_batch": {
+      "number": 1,
+      "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+      "status": "UPLOADING",
+      "total_count": 1,
+      "uploaded_count": 0,
+      "failed_count": 0,
+      "processed_count": 0,
+      "error": null
+    },
+    "cross_batch_count": 0,
+    "sessions": [
+      {
+        "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+        "status": "UPLOADING",
+        "total_count": 1,
+        "uploaded_count": 0,
+        "failed_count": 0,
+        "processed_count": 0,
+        "error": null
+      }
+    ],
+    "albums": {}
+  },
+  "manifest": {
+    "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
+    "local_ids": [
+      "example/L0/001"
+    ],
+    "missing": [
+      "example/L0/001"
+    ],
+    "failed_ids": []
+  },
+  "status": {
+    "analysis_mode": "quick",
+    "status": "READY",
+    "stage_label": "等待同步",
+    "progress": 100,
+    "eta_seconds": 0,
+    "total_count": 1,
+    "uploaded_count": 1,
+    "failed_count": 0,
+    "processed_count": 1,
+    "error": null
+  },
+  "results": {
+    "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+    "analysis_mode": "quick",
+    "summary": {
+      "total": 1,
+      "keep": 1,
+      "to_review": 0
+    },
+    "albums": [
+      {
+        "album_name": "🤖截图",
+        "local_ids": [
+          "example/L0/001"
+        ]
+      }
+    ],
+    "failed_ids": []
+  },
+  "bindings": {
+    "🤖截图": {
+      "album_id": null,
+      "title": "🤖demo-截图 · db877960"
+    },
+    "🤖待清理-模糊与闭眼": {
+      "album_id": null,
+      "title": "🤖demo-待清理-模糊与闭眼 · db877960"
+    },
+    "🤖待清理-杂物": {
+      "album_id": null,
+      "title": "🤖demo-待清理-杂物 · db877960"
+    },
+    "🤖待清理-连拍备选": {
+      "album_id": null,
+      "title": "🤖demo-待清理-连拍备选 · db877960"
+    }
+  },
+  "completed": {
+    "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
+    "task_id": "db87796041de429e946ecc6b5e3de772",
+    "kind": "full",
+    "analysis_mode": "quick",
+    "source_run_id": null,
+    "prefetch_batches": 0,
+    "state": "COMPLETED",
+    "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "expected": 1,
+    "received": 1,
+    "skipped": 0,
+    "created_at": 1797679652.0539002,
+    "finished_at": 1797679652.096878,
+    "name": "demo",
+    "scope": "pick",
+    "device_id": "fixture-device",
+    "batch_size": 500,
+    "uploaded": 1,
+    "failed": 0,
+    "analyzed": 1,
+    "remaining": 0,
+    "synced": 1,
+    "status": "COMPLETED",
+    "batch_count": 1,
+    "current_batch": null,
+    "cross_batch_count": 0,
+    "sessions": [
+      {
+        "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+        "status": "SYNCED",
+        "total_count": 1,
+        "uploaded_count": 1,
+        "failed_count": 0,
+        "processed_count": 1,
+        "error": null
+      }
+    ],
+    "albums": {
+      "🤖截图": 1
+    }
+  }
+}
