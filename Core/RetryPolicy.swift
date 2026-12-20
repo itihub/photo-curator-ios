@@ -17,11 +17,12 @@ enum RetryPolicy {
         let group = Set(ids)
         let known = Set(all)
         let pending = Set(missing)
+        // 回执丢失后，Stage 1 可能已经隔离了本组中的坏图。它们已处理，只补传 missing。
         let rejected = Set(failed)
         guard !group.isEmpty, known.count == all.count, group.count == ids.count,
               pending.count == missing.count, rejected.count == failed.count,
               group.isSubset(of: known), pending.isSubset(of: known), rejected.isSubset(of: known),
-              rejected.isDisjoint(with: group), pending.isDisjoint(with: rejected) else {
+              pending.isDisjoint(with: rejected) else {
             throw Problem("批次成员或失败记录已变化，请重新进入任务。")
         }
         return (group.intersection(pending), all.count - pending.count - rejected.count)
@@ -40,7 +41,7 @@ enum RetryPolicy {
         }
     }
 
-    /// 只重放服务端明确具有幂等性的接口；替换草稿等操作必须由用户重新确认。
+    /// 只重放服务端明确具有幂等性的接口；草稿替换中断时需重新查询当前版本和断点。
     static func canReplay(path: String, body: Data) -> Bool {
         let parts = path.split(separator: "/")
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
@@ -53,9 +54,10 @@ enum RetryPolicy {
         if path == "tasks" { return hasToken("request_id") }
         guard parts.count == 3 else { return false }
         switch (parts[0], parts[2]) {
-        case ("tasks", "runs"), ("runs", "retry"), ("runs", "manifest"), ("runs", "seal"):
+        case ("tasks", "runs"), ("runs", "retry"), ("runs", "manifest"):
             return hasToken("generation")
-        case ("sessions", "failures"), ("tasks", "albums"):
+        case ("runs", "check"), ("runs", "failures"),
+             ("tasks", "albums"):
             return true
         default:
             return false

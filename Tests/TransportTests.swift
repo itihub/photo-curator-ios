@@ -15,11 +15,11 @@ private final class LostReceiptServer: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        if request.httpMethod == "POST", url.path == "/api/v1/sessions/s/ack" {
+        if request.httpMethod == "POST", url.path == "/api/v1/batches/s/ack" {
             client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
             return
         }
-        guard request.httpMethod == "GET", url.path == "/api/v1/sessions/s/status",
+        guard request.httpMethod == "GET", url.path == "/api/v1/batches/s/status",
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
@@ -51,9 +51,9 @@ final class TransportTests: XCTestCase {
         XCTAssertFalse(RetryPolicy.canReplay(path: "tasks", body: bare))
         XCTAssertFalse(RetryPolicy.canReplay(path: "tasks/t/runs", body: bare))
         XCTAssertFalse(RetryPolicy.canReplay(path: "runs/r/restart-manifest", body: generation))
-        XCTAssertFalse(RetryPolicy.canReplay(path: "sessions/s/photos", body: bare))
+        XCTAssertFalse(RetryPolicy.canReplay(path: "runs/r/photos", body: bare))
         XCTAssertTrue(RetryPolicy.canReplay(path: "tasks", body: creation))
-        for path in ["tasks/t/runs", "runs/r/manifest", "runs/r/seal", "runs/r/retry", "sessions/s/failures"] {
+        for path in ["tasks/t/runs", "runs/r/manifest", "runs/r/retry", "runs/r/failures"] {
             XCTAssertTrue(RetryPolicy.canReplay(path: path, body: generation))
         }
     }
@@ -81,7 +81,11 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(partial.remaining, Set(["c"]))
         XCTAssertEqual(partial.received, 1)
         XCTAssertThrowsError(try RetryPolicy.reconcile(ids: ["x"], all: all, missing: [], failed: []))
-        XCTAssertThrowsError(try RetryPolicy.reconcile(ids: ["a"], all: all, missing: [], failed: ["a"]))
+        let isolated = try RetryPolicy.reconcile(ids: ["a"], all: ["a"], missing: [], failed: ["a"])
+        XCTAssertTrue(isolated.remaining.isEmpty)
+        XCTAssertEqual(isolated.received, 0)
+        let mixed = try RetryPolicy.reconcile(ids: ["a", "b"], all: all, missing: ["b"], failed: ["a"])
+        XCTAssertEqual(mixed.remaining, Set(["b"]))
         XCTAssertThrowsError(try RetryPolicy.reconcile(ids: ["b"], all: all, missing: ["a"], failed: ["a"]))
     }
 

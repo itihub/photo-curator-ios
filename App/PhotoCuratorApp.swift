@@ -8,22 +8,17 @@ struct PhotoCuratorApp: App {
 
     var body: some Scene {
         WindowGroup {
-            NavigationStack(path: $model.path) {
-                Dashboard()
-                    .navigationDestination(for: Screen.self) { screen in
-                        switch screen {
-                        case .settings: SettingsView()
-                        case .create: ScanForm(task: nil)
-                        case .detail(let id):
-                            if let task = model.tasks.first(where: { $0.id == id }) {
-                                ScanForm(task: task)
-                            } else {
-                                ContentUnavailableView("任务已失效", systemImage: "photo.stack")
-                            }
-                        case .history(let id): HistoryView(taskId: id)
-                        case .run(let id): RunView(id: id)
-                        }
-                    }
+            TabView(selection: $model.tab) {
+                NavigationStack(path: $model.homePath) {
+                    Dashboard().navigationDestination(for: Screen.self) { Destination(screen: $0) }
+                }
+                .tabItem { Label("首页", systemImage: "house") }.tag(AppTab.home)
+                NavigationStack(path: $model.path) {
+                    TaskList().navigationDestination(for: Screen.self) { Destination(screen: $0) }
+                }
+                .tabItem { Label("我的任务", systemImage: "list.bullet.rectangle") }.tag(AppTab.tasks)
+                NavigationStack { SettingsView() }
+                    .tabItem { Label("设置", systemImage: "gearshape") }.tag(AppTab.settings)
             }
             .environmentObject(model)
             .tint(.curator)
@@ -38,14 +33,13 @@ struct PhotoCuratorApp: App {
                 Button("暂停", role: .cancel) { model.answer(false) }
                 Button("确认") { model.answer(true) }
             } message: { Text(model.question?.text ?? "") }
-            .task { await model.refresh() }
+            .task(id: phase == .background) {
+                if phase != .background { await model.observeRuns() }
+            }
             .onChange(of: phase) { _, current in
                 if current == .background {
                     model.answer(false)
                     BackgroundCoordinator.shared.schedule()
-                }
-                if current == .active && !model.running {
-                    Task { await model.refresh() }
                 }
             }
         }
@@ -57,9 +51,55 @@ extension Color {
     static let deepSea = Color(red: 0.035, green: 0.19, blue: 0.22)
 }
 
+struct Destination: View {
+    @EnvironmentObject var model: AppModel
+    let screen: Screen
+
+    @ViewBuilder var body: some View {
+        switch screen {
+        case .create: ScanForm(task: nil)
+        case .detail(let id):
+            if let task = model.tasks.first(where: { $0.id == id }) {
+                ScanForm(task: task)
+            } else { ContentUnavailableView("任务已失效", systemImage: "photo.stack") }
+        case .history(let id): HistoryView(taskId: id)
+        case .run(let id): RunView(id: id)
+        case .outputs(let id): OutputList(taskId: id)
+        case .batch(let sid): BatchView(sid: sid)
+        case .gallery(let title, let path): GalleryView(title: title, path: path)
+        case .photo(let sid, let position, let localId): PhotoDetails(sid: sid, position: position, localId: localId)
+        }
+    }
+}
+
+struct TaskList: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 14) {
+                if model.tasks.isEmpty {
+                    ContentUnavailableView(model.online ? "还没有扫描任务" : "连接电脑后查看任务",
+                                           systemImage: "photo.stack")
+                }
+                ForEach(model.tasks) { task in
+                    NavigationLink(value: Screen.detail(task.id)) { TaskCard(task: task) }
+                        .buttonStyle(.plain)
+                }
+            }.padding()
+        }
+        .background(Color(.systemGroupedBackground))
+        .navigationTitle("我的任务")
+        .refreshable { await model.refresh() }
+        .toolbar {
+            NavigationLink(value: Screen.create) { Label("新建任务", systemImage: "plus") }
+                .disabled(!model.online || model.loading)
+        }
+    }
+}
+
 struct Dashboard: View {
     @EnvironmentObject var model: AppModel
-    private var busy: Bool { model.progress != nil || model.loading }
 
     var body: some View {
         ScrollView {
@@ -82,27 +122,22 @@ struct Dashboard: View {
                     }
                 }
 
-                HStack {
-                    Text("我的任务").font(.title2.bold())
-                    if model.loading { ProgressView().controlSize(.small) }
-                    Spacer()
-                    Button { Task { await model.refresh() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(busy || model.connection == nil)
-                        .accessibilityLabel("刷新任务")
+                if !model.syncErrors.isEmpty {
+                    Button("有相簿等待处理，前往我的任务") { model.tab = .tasks }.foregroundStyle(.orange)
                 }
-                if model.tasks.isEmpty && !busy {
-                    ContentUnavailableView(
-                        model.online ? "还没有扫描任务" : "连接电脑后查看任务",
-                        systemImage: "rectangle.stack.badge.plus",
-                        description: Text(model.online ? "建议先选几张照片测试，再扫描全图库。" : "任务与执行进度由局域网内的服务器保存。")
-                    )
+                if let item = model.queue.first, let task = model.tasks.first(where: item.matches) {
+                    NavigationLink(value: Screen.detail(task.id)) { TaskCard(task: task) }
+                        .buttonStyle(.plain)
                 }
-                ForEach(model.tasks) { task in
-                    NavigationLink(value: Screen.detail(task.id)) {
-                        TaskCard(task: task)
+                Button {
+                    model.tab = .tasks
+                } label: {
+                    HStack {
+                        Label("查看我的任务", systemImage: "list.bullet.rectangle")
+                        Spacer()
+                        Text("\(model.tasks.count)").monospacedDigit()
+                        Image(systemName: "chevron.right")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(model.loading || model.stopping || !model.online)
                 }
             }
             .padding()
@@ -110,13 +145,6 @@ struct Dashboard: View {
         .background(Color(.systemGroupedBackground))
         .refreshable { await model.refresh() }
         .navigationTitle("照片整理")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                NavigationLink(value: Screen.settings) {
-                    Image(systemName: "gearshape").accessibilityLabel("连接设置")
-                }.disabled(busy)
-            }
-        }
         .safeAreaInset(edge: .bottom) {
             if model.online {
                 NavigationLink(value: Screen.create) {
@@ -149,12 +177,12 @@ struct ServerCard: View {
                 let active = model.tasks.filter { $0.active != nil }.count
                 HStack(alignment: .firstTextBaseline) {
                     Text("\(active)").font(.system(size: 36, weight: .semibold, design: .rounded))
-                    Text("待继续").font(.subheadline)
+                    Text("未完成").font(.subheadline)
                     Spacer()
                     Text("共 \(model.tasks.count) 个任务").font(.subheadline)
                 }
             } else {
-                NavigationLink(value: Screen.settings) {
+                Button { model.tab = .settings } label: {
                     Label("设置连接", systemImage: "network")
                 }
                 .buttonStyle(.bordered).tint(.white).disabled(model.loading)
@@ -168,6 +196,7 @@ struct ServerCard: View {
 }
 
 struct TaskCard: View {
+    @EnvironmentObject var model: AppModel
     let task: ScanTask
 
     var body: some View {
@@ -184,16 +213,42 @@ struct TaskCard: View {
             Text("\(task.scope.title) · \(task.analysisMode.title) · 每批 \(task.batchSize) 张")
                 .font(.subheadline).foregroundStyle(.secondary)
             if let run = task.latest {
-                let done = run.needsSelection ? run.received : run.synced + run.skipped + run.failed
-                ProgressView(value: Double(done), total: Double(max(1, run.expected)))
-                HStack {
-                    Text(run.needsSelection ? "清单已接收 \(run.received) 张" : "同步 \(run.synced) · 跳过 \(run.skipped) · 异常 \(run.failed)")
-                    Spacer()
-                    Text("共 \(run.expected) 张")
-                }.font(.caption).foregroundStyle(.secondary)
+                RunProgress(run: run)
+                if let issue = model.syncErrors[run.id] {
+                    Text("相簿同步待处理 · " + issue).font(.caption).foregroundStyle(.orange)
+                }
             }
         }
         .padding().background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+struct RunProgress: View {
+    let run: Run
+    private func line(_ label: String, _ done: Int, _ total: Int, _ color: Color, _ status: String = "") -> some View {
+        HStack {
+            Text(label)
+            ProgressView(value: Double(done), total: Double(max(1, total))).tint(color)
+            if !status.isEmpty { Text(status).foregroundStyle(.secondary) }
+            Text("\(done) / \(total)").monospacedDigit()
+        }.font(.caption)
+    }
+
+    var body: some View {
+        if run.needsSelection {
+            line("清单", run.received, run.expected, .curator)
+        } else {
+            let total = max(0, run.uploadTotal - run.failed)
+            if total > 0 {
+                line("上传", run.uploaded, total, .curator, run.uploadStatus.title)
+                line("分析", run.analyzed, total, .indigo, run.analysisStatus.title)
+                line("同步", run.synced, total, .orange, run.syncStatus.title)
+            } else {
+                Text(run.failed > 0 ? "待传照片均已隔离" : "本次没有待处理照片").font(.subheadline)
+            }
+            Text("清单 \(run.expected) · 跳过 \(run.skipped) · 异常 \(run.failed)")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -217,7 +272,7 @@ struct ProgressCard: View {
                 Text("分析进度长时间没有变化，仍在等待。请检查电脑上的服务。").bold()
             }
             Text("建议保持前台。暂停后，电脑继续处理已提交的批次。").font(.caption)
-            Button(model.stopping ? "等待当前操作结束…" : "暂停本机任务") { model.pause() }
+            Button(model.stopping ? "等待当前操作结束…" : "暂停上传") { model.pause() }
                 .buttonStyle(.bordered).tint(.white).disabled(model.stopping)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

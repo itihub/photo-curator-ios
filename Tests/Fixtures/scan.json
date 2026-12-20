@@ -15,7 +15,6 @@
         "kind": "full",
         "analysis_mode": "quick",
         "source_run_id": null,
-        "prefetch_batches": 0,
         "state": "ACTIVE",
         "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "expected": 1,
@@ -36,14 +35,17 @@
         "batch_count": 1,
         "current_batch": {
           "number": 1,
-          "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+          "batch_id": "sess_de9c7c850e3b449cbadc53616296a02d",
           "status": "UPLOADING",
           "total_count": 1,
           "uploaded_count": 0,
           "failed_count": 0,
           "processed_count": 0,
           "error": null
-        }
+        },
+        "upload_status": "UPLOADING",
+        "analysis_status": "PENDING",
+        "sync_status": "PENDING"
       }
     }
   ],
@@ -53,7 +55,6 @@
     "kind": "full",
     "analysis_mode": "quick",
     "source_run_id": null,
-    "prefetch_batches": 0,
     "state": "ACTIVE",
     "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "expected": 1,
@@ -74,7 +75,7 @@
     "batch_count": 1,
     "current_batch": {
       "number": 1,
-      "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+      "batch_id": "sess_de9c7c850e3b449cbadc53616296a02d",
       "status": "UPLOADING",
       "total_count": 1,
       "uploaded_count": 0,
@@ -83,9 +84,9 @@
       "error": null
     },
     "cross_batch_count": 0,
-    "sessions": [
+    "batches": [
       {
-        "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+        "batch_id": "sess_de9c7c850e3b449cbadc53616296a02d",
         "status": "UPLOADING",
         "total_count": 1,
         "uploaded_count": 0,
@@ -94,17 +95,10 @@
         "error": null
       }
     ],
-    "albums": {}
-  },
-  "manifest": {
-    "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
-    "local_ids": [
-      "example/L0/001"
-    ],
-    "missing": [
-      "example/L0/001"
-    ],
-    "failed_ids": []
+    "albums": {},
+    "upload_status": "UPLOADING",
+    "analysis_status": "PENDING",
+    "sync_status": "PENDING"
   },
   "status": {
     "analysis_mode": "quick",
@@ -119,7 +113,7 @@
     "error": null
   },
   "results": {
-    "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+    "batch_id": "sess_de9c7c850e3b449cbadc53616296a02d",
     "analysis_mode": "quick",
     "summary": {
       "total": 1,
@@ -134,7 +128,11 @@
         ]
       }
     ],
-    "failed_ids": []
+    "failed_ids": [],
+    "run_id": "caa62dc474c54906bbf6fa683a3fd3a1",
+    "local_ids": [
+      "example/L0/001"
+    ]
   },
   "bindings": {
     "🤖截图": {
@@ -160,7 +158,6 @@
     "kind": "full",
     "analysis_mode": "quick",
     "source_run_id": null,
-    "prefetch_batches": 0,
     "state": "COMPLETED",
     "generation": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "expected": 1,
@@ -181,9 +178,9 @@
     "batch_count": 1,
     "current_batch": null,
     "cross_batch_count": 0,
-    "sessions": [
+    "batches": [
       {
-        "session_id": "sess_de9c7c850e3b449cbadc53616296a02d",
+        "batch_id": "sess_de9c7c850e3b449cbadc53616296a02d",
         "status": "SYNCED",
         "total_count": 1,
         "uploaded_count": 1,
@@ -194,6 +191,9 @@
     ],
     "albums": {
       "🤖截图": 1
-    }
+    },
+    "upload_status": "COMPLETED",
+    "analysis_status": "COMPLETED",
+    "sync_status": "COMPLETED"
   }
 }

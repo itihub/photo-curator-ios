@@ -48,8 +48,8 @@ struct QueuedScan: Codable, Identifiable {
         }
         var plan = ScanPlan(spec: spec, existing: current, kind: kind, selected: selected)
         plan.retry = current?.active == nil ? retry : nil
-        // 替换草稿时必须使用新的版本，已封存则复用原执行。
-        plan.generation = current?.active?.needsSelection == true ? tokenString() : id
+        // 优先复用服务端版本。只有核对快照发现变化时才由 Workflow 更换版本。
+        plan.generation = current?.active?.generation ?? id
         return plan
     }
 }

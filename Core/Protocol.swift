@@ -33,8 +33,8 @@ enum Mode: String, Codable, CaseIterable {
     var hint: String {
         switch self {
         case .quick: return "仅上传长边最多 1024 像素的缩略图，适合首次整理。"
-        case .hd: return "上传静态原图。实况照片只传主图，原件可能包含位置。"
-        case .live: return "上传原图和实况配对视频，原件可能包含位置和声音。"
+        case .hd: return "电脑暂存静态原图至批次发布，原件可能包含位置。实况照片只传主图。"
+        case .live: return "电脑暂存原图和实况配对视频至批次发布，收齐一批后抽帧。原件可能包含位置和声音。"
         }
     }
 
@@ -60,7 +60,6 @@ struct TaskSpec: Codable {
     var name = ""
     var scope: Scope = .pick
     var analysisMode: Mode = .quick
-    var batchSize = 500
     var requestId: String?
 }
 
@@ -71,11 +70,48 @@ struct ScanTask: Decodable, Identifiable {
     let scope: Scope
     let analysisMode: Mode
     let batchSize: Int
-    let latest: Run?
+    var latest: Run?
     var id: String { taskId }
     var active: Run? { latest?.state == "COMPLETED" ? nil : latest }
     var spec: TaskSpec {
-        TaskSpec(name: name, scope: scope, analysisMode: analysisMode, batchSize: batchSize)
+        TaskSpec(name: name, scope: scope, analysisMode: analysisMode)
+    }
+}
+
+enum UploadStatus: String, Decodable {
+    case pending = "PENDING", uploading = "UPLOADING", completed = "COMPLETED"
+
+    var title: String {
+        switch self {
+        case .pending: return "待封存"
+        case .uploading: return "接收中"
+        case .completed: return "已完成"
+        }
+    }
+}
+
+enum AnalysisStatus: String, Decodable {
+    case pending = "PENDING", running = "RUNNING", completed = "COMPLETED", failed = "FAILED"
+
+    var title: String {
+        switch self {
+        case .pending: return "等待分析"
+        case .running: return "进行中"
+        case .completed: return "已完成"
+        case .failed: return "分析失败"
+        }
+    }
+}
+
+enum SyncStatus: String, Decodable {
+    case pending = "PENDING", syncing = "SYNCING", completed = "COMPLETED"
+
+    var title: String {
+        switch self {
+        case .pending: return "待同步"
+        case .syncing: return "部分已同步"
+        case .completed: return "已完成"
+        }
     }
 }
 
@@ -85,32 +121,37 @@ struct Run: Decodable, Identifiable {
     let createdAt: Double
     let analysisMode: Mode
     let expected, received, skipped, uploaded, analyzed, synced, batchCount: Int
-    let currentBatch: Batch?
-    let failed, prefetchBatches: Int
+    let currentBatch, analysisBatch: Batch?
+    let failed: Int
+    let snapshotId: String?
+    let uploadStatus: UploadStatus
+    let analysisStatus: AnalysisStatus
+    let syncStatus: SyncStatus
+    let readyBatches: Int?
+    let analysisError: String?
+    var uploadTotal: Int { max(0, expected - skipped) }
+    var uploadFinished: Bool { uploadStatus == .completed }
     let crossBatchCount: Int?
     // 列表只有摘要。详情才带全批次和相簿统计。
-    let sessions: [Batch]?
+    let batches: [Batch]?
     let albums: [String: Int]?
     var id: String { runId }
     var needsSelection: Bool { state == "MANIFEST" }
     var phase: String {
-        switch status {
-        case "COMPLETED": return "已完成"
-        case "MANIFEST": return "正在建立清单"
-        case "UPLOADING": return "待上传"
-        case "QUEUED": return "排队中"
-        case "RUNNING_L1": return "视觉分析"
-        case "RUNNING_L2": return "语义复核"
-        case "READY": return "待同步相簿"
-        case "FAILED": return "可重试"
-        default: return status
-        }
+        if needsSelection { return "正在建立清单" }
+        if analysisStatus == .failed { return "分析异常" }
+        if !uploadFinished { return "上传未完成" }
+        if let batch = analysisBatch { return phaseLabel(batch.status) }
+        if analysisStatus != .completed { return analysisStatus.title }
+        if syncStatus != .completed { return "待同步相簿" }
+        return "已完成"
     }
 }
 
 struct Batch: Decodable {
-    let sessionId, status: String
+    let batchId, status: String
     let totalCount, uploadedCount, failedCount: Int
+    let processedCount: Int?
     let number: Int?
     let error: String?
 }
@@ -144,6 +185,9 @@ struct BatchStatus: Decodable {
     let status, stageLabel: String
     let analysisMode: Mode
     let totalCount, progress: Int
+    var uploadedCount: Int? = nil
+    var processedCount: Int? = nil
+    var failedCount: Int? = nil
     let error: String?
 
     enum Next: Equatable { case poll, sync, skip }
@@ -167,18 +211,24 @@ struct AlbumBinding: Decodable {
 struct Results: Decodable {
     struct Summary: Decodable { let total, keep, toReview: Int }
     struct Group: Decodable { let albumName: String; let localIds: [String] }
-    let sessionId: String
+    let batchId, runId: String
+    let localIds: [String]
     let analysisMode: Mode
     let albums: [Group]
     let summary: Summary
     let failedIds: [String]
 
     // 写入前一次性验证整个响应，避免前一组已落盘才发现后续组有冲突。
-    func validate(session: String, mode: Mode, ids: Set<String>) throws {
+    func validate(batch: String, run: String, mode: Mode, count: Int, failed: Int) throws {
+        let ids = Set(localIds)
+        guard runId == run, batchId == batch, count > 0, ids.count == count,
+              localIds.count == count, failedIds.count == failed else {
+            throw Problem("结果清单与当前执行或批次不一致。")
+        }
         let screenshot = "🤖截图"
         let allowed = [screenshot, "🤖待清理-模糊与闭眼", "🤖待清理-杂物", "🤖待清理-连拍备选"]
         let excluded = Set(failedIds)
-        guard sessionId == session, analysisMode == mode, excluded.count == failedIds.count,
+        guard analysisMode == mode, excluded.count == failedIds.count,
               excluded.isSubset(of: ids), summary.total == ids.count - excluded.count else {
             throw Problem("结果与当前分析批次不匹配。")
         }

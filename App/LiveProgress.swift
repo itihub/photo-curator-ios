@@ -69,7 +69,7 @@ final class LiveProgress {
         await pending?.value
         let complete = message.hasPrefix("已完成") || message == "完成"
         let paused = message.hasPrefix("已暂停") || message.hasPrefix("本机已暂停")
-        let title = complete ? "整理完成" : (paused ? "本机已暂停" : "本次整理已停止")
+        let title = complete ? "上传完成" : (paused ? "本机已暂停" : "本次上传已停止")
         let state = State(phase: title, percent: complete ? 100 : nil, stalled: false)
         await activity.end(content(state), dismissalPolicy: .after(Date().addingTimeInterval(20)))
     }

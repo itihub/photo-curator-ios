@@ -2,8 +2,11 @@ import SwiftUI
 import UIKit
 import Photos
 
+enum AppTab: Hashable { case home, tasks, settings }
+
 enum Screen: Hashable {
-    case settings, create, detail(String), history(String), run(String)
+    case create, detail(String), history(String), run(String), outputs(String)
+    case batch(String), gallery(String, String), photo(String, Int, String)
 }
 
 struct AlbumQuestion: Identifiable {
@@ -15,6 +18,13 @@ struct AlbumQuestion: Identifiable {
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
+    @Published var tab: AppTab = .home
+    @Published var homePath: [Screen] = []
+    @Published private(set) var syncErrors: [String: String] = [:]
+    @Published private(set) var syncing: String?
+    private var revision = 0
+    private var clocks: [String: PollingClock] = [:]
+    private var alerted = Set<String>()
     @Published var path: [Screen] = []
     @Published private(set) var tasks: [ScanTask] = []
     @Published private(set) var connection: Connection?
@@ -35,7 +45,6 @@ final class AppModel: ObservableObject {
     private let activity = LiveProgress()
     private var meter = PerformanceMeter()
     private var paused = false
-    private var notifiedStall = false
 
     var backgroundEligible: Bool {
         settings.allowBackgroundProcessing && !paused && !queue.isEmpty && connection != nil &&
@@ -63,23 +72,41 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func display(_ list: [ScanTask], connection: Connection) {
+        tasks = list
+        let analyzing = Set(list.compactMap { $0.active?.analysisBatch?.batchId })
+        clocks = clocks.filter { analyzing.contains($0.key) }
+        for item in list {
+            guard let run = item.latest, run.state == "COMPLETED" else { continue }
+            LocalStore.shared.promote(run, connection: connection)
+            if syncErrors[run.id] != nil { syncErrors[run.id] = nil }
+            alerted.remove(run.id)
+        }
+    }
+
     func connect(address: String, key: String, device: String) async {
-        guard !loading, !running else { return }
+        guard !loading, !running, syncing == nil else { return }
         loading = true
         defer { loading = false }
         do {
             let config = try Connection.prepare(address: address, key: key, device: device, saved: connection)
             let server = Client(config, settings: settings)
+            try await server.checkVersion()
             let list: [ScanTask] = try await server.get("tasks")
             if config.device != (connection?.device ?? initialDevice), list.isEmpty {
                 throw Problem("未找到该设备的任务，请核对原设备 UUID。")
             }
             try Keychain.save(config, background: settings.allowBackgroundProcessing)
+            revision += 1
+            syncErrors = [:]
+            clocks = [:]
+            homePath = []
+            tab = .home
             connection = config
             restoreQueue(config)
             api = server
             online = true
-            tasks = list
+            display(list, connection: config)
             notice = "连接成功，配置已保存到本机钥匙串。"
             path = []
         } catch { errorText = error.localizedDescription }
@@ -92,11 +119,13 @@ final class AppModel: ObservableObject {
             api = Client(saved, settings: settings)
             restoreQueue(saved)
         }
-        guard let api, !running, !loading else { return }
+        guard let api, let connection, !running, !loading else { return }
         loading = true
         defer { loading = false }
         do {
-            tasks = try await api.get("tasks")
+            try await api.checkVersion()
+            revision += 1
+            display(try await api.get("tasks"), connection: connection)
             online = true
         } catch {
             if Task.isCancelled { return }
@@ -121,7 +150,7 @@ final class AppModel: ObservableObject {
     }
 
     func configure(_ value: PerformanceSettings) {
-        guard !running else { return }
+        guard !running, syncing == nil, !loading else { return }
         if let connection, value.allowBackgroundProcessing != settings.allowBackgroundProcessing {
             do { try Keychain.save(connection, background: value.allowBackgroundProcessing) }
             catch { errorText = error.localizedDescription; return }
@@ -170,6 +199,8 @@ final class AppModel: ObservableObject {
             return
         }
         queue.append(QueuedScan(plan))
+        homePath = []
+        tab = .home
         path = []
         saveQueue()
         if !running && queue.count == 1 { continueQueue() }
@@ -187,12 +218,15 @@ final class AppModel: ObservableObject {
         if settings.liveActivity && !background { activity.start() }
         progress = ProgressUpdate(title: "准备扫描", detail: "核对服务端记录", done: 0, total: 0)
         currentWork = Task {
-            var message = "已完成队列"
-            var alert = "队列已完成。"
+            var message = "已完成上传队列"
+            var alert = "上传队列已完成。"
             do {
+                try await api.checkVersion()
                 while let entry = queue.first {
                     try Task.checkCancellation()
-                    tasks = try await api.get("tasks")
+                    revision += 1
+                    display(try await api.get("tasks"), connection: connection)
+                    revision += 1
                     online = true
                     if let plan = try entry.plan(using: tasks) {
                         if (background || UIApplication.shared.applicationState == .background)
@@ -206,9 +240,9 @@ final class AppModel: ObservableObject {
                             queue[0].rememberDraft(draft)
                             saveQueue()
                         }
-                        let result = try await execute(plan, api: api, config: connection, background: background)
-                        message = "已完成「\(plan.spec.name)」 · 同步 \(result.synced) 张 · 异常 \(result.failed) 张"
-                        alert = "扫描完成，同步 \(result.synced) 张，异常 \(result.failed) 张。"
+                        let result = try await execute(plan, api: api, config: connection)
+                        message = "已完成上传「\(plan.spec.name)」 · 已收 \(result.uploaded) 张 · 异常 \(result.failed) 张"
+                        alert = "上传结束，已收 \(result.uploaded) 张，异常 \(result.failed) 张。"
                     }
                     queue.removeFirst()
                     saveQueue()
@@ -240,20 +274,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func execute(_ plan: ScanPlan, api: Client, config: Connection, background: Bool) async throws -> Run {
+    private func execute(_ plan: ScanPlan, api: Client, config: Connection) async throws -> Run {
         let mode = plan.retry?.quick == true ? Mode.quick : (plan.existing?.active?.analysisMode ?? plan.spec.analysisMode)
         let options = settings.forMode(mode)
         let token = plan.existing.flatMap { LocalStore.shared.token(for: $0.id, connection: config) }
-        let library = PhotoLibrary(settings: options, token: token) { [weak self] message in
-            guard let self, !Task.isCancelled, !background, UIApplication.shared.applicationState == .active else {
-                return false
-            }
-            return await withCheckedContinuation { reply in
-                self.question = AlbumQuestion(text: message, reply: reply)
-            }
-        }
+        // 上传流程不创建或绑定系统相簿，所有相簿确认统一由同步流程处理。
+        let library = PhotoLibrary(settings: options, token: token) { _ in false }
         meter = PerformanceMeter()
-        notifiedStall = false
         update(ProgressUpdate(title: plan.spec.name, detail: "准备扫描", done: 0, total: 0))
         let flow = Workflow(api: api, photos: library, settings: options) { [weak self] value in
             self?.update(value)
@@ -262,8 +289,7 @@ final class AppModel: ObservableObject {
         if plan.spec.scope == .all && result.kind != .retry {
             // 有异常或从已封存执行恢复时，不越过未核对的变更，下次使用完整元数据清单。
             let next = await library.completedToken()
-            LocalStore.shared.saveToken(result.failed == 0 && settings.incrementalHistory ? next : nil,
-                                        for: result.taskId, connection: config)
+            LocalStore.shared.stage(settings.incrementalHistory ? next : nil, run: result, connection: config)
         }
         return result
     }
@@ -272,10 +298,6 @@ final class AppModel: ObservableObject {
         progress = value
         measurements = meter.record(value.stage)
         activity.update(value)
-        if value.stalled && !notifiedStall && settings.notifications {
-            Task { await ScanNotifications.deliver("电脑分析进度长时间没有变化，请检查服务端。") }
-        }
-        notifiedStall = value.stalled
     }
 
     func pause() {
@@ -283,7 +305,108 @@ final class AppModel: ObservableObject {
         paused = true
         saveQueue()
         currentWork?.cancel()
-        answer(false)
+    }
+
+    func read<T: Decodable>(_ path: String) async throws -> T {
+        guard let api else { throw Problem("请先连接服务器。") }
+        let value: T = try await api.get(path)
+        guard api === self.api else { throw CancellationError() }
+        return value
+    }
+
+    func retryAnalysis(_ sid: String) async throws {
+        guard let api else { throw Problem("请先连接服务器。") }
+        try await api.acknowledge(sid, action: "retry")
+    }
+
+    func retrySync(_ runId: String) { syncErrors[runId] = nil }
+
+    /// 只更新活动执行。出现新任务或最后一次 ACK 后补取一次列表，确认完成状态。
+    private func polledTasks(_ api: Client) async throws -> [ScanTask] {
+        let runs: [Run] = try await api.get("runs/active")
+        var byTask: [String: Run] = [:]
+        for run in runs {
+            guard byTask.updateValue(run, forKey: run.taskId) == nil else {
+                throw Problem("同一任务存在多条活动执行，请刷新。")
+            }
+        }
+        var updated = tasks
+        for index in updated.indices {
+            if let run = byTask.removeValue(forKey: updated[index].id) {
+                updated[index].latest = run
+            } else if updated[index].active?.state == "ACTIVE" {
+                return try await api.get("tasks")
+            }
+        }
+        if !byTask.isEmpty { return try await api.get("tasks") }
+        return updated
+    }
+
+    /// 前台独立观察执行。上传暂停、切换到其他任务、相簿写入失败互不阻塞。
+    func observeRuns() async {
+        await refresh()
+        while !Task.isCancelled {
+            var delay = 10.0
+            // 无活动执行时停止访问服务器。新上传、手动刷新或返回前台可恢复观察。
+            let active = tasks.contains { $0.active?.state == "ACTIVE" }
+            if !running && !active {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                continue
+            }
+            if let api, let config = connection, !loading, syncing == nil {
+                let version = revision
+                do {
+                    let list = try await polledTasks(api)
+                    try Task.checkCancellation()
+                    if version == revision, api === self.api, !loading {
+                        display(list, connection: config)
+                        delay = running ? 3 : 10
+                        for task in list {
+                            guard !Task.isCancelled, api === self.api, !loading else { break }
+                            guard let run = task.active, run.state == "ACTIVE" else { continue }
+                            guard let head = run.currentBatch else { continue }
+                            if head.status == "READY", syncErrors[run.id] == nil {
+                                await synchronize(run, api: api)
+                                delay = 0.5
+                            } else if let analysis = run.analysisBatch, analysis.status != "FAILED" {
+                                guard let status: BatchStatus = try? await api.get("batches/\(analysis.batchId)/status"),
+                                      api === self.api, !Task.isCancelled else { continue }
+                                let poll = clocks[analysis.batchId, default: PollingClock()].tick(status, settings: settings)
+                                delay = min(delay, poll.seconds)
+                                if !poll.stalled { alerted.remove(run.id) }
+                                if poll.stalled, settings.notifications, alerted.insert(run.id).inserted {
+                                    await ScanNotifications.deliver("「\(task.name)」分析进度长时间没有变化。")
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    if Task.isCancelled { return }
+                    delay = 5
+                }
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        }
+    }
+
+    private func synchronize(_ run: Run, api: Client) async {
+        guard !Task.isCancelled, !loading, syncing == nil, api === self.api else { return }
+        syncing = run.id
+        defer { syncing = nil }
+        let library = PhotoLibrary(settings: settings.forMode(run.analysisMode), token: nil) { [weak self] message in
+            guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active else { return false }
+            return await withCheckedContinuation { reply in
+                self.question = AlbumQuestion(text: message, reply: reply)
+            }
+        }
+        do {
+            try await AlbumSync(api: api, photos: library).apply(run)
+            revision += 1
+        } catch {
+            if !Task.isCancelled {
+                syncErrors[run.id] = error is CancellationError ? "已暂停相簿同步" : error.localizedDescription
+            }
+        }
     }
 
     func answer(_ accepted: Bool) {

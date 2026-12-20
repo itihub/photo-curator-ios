@@ -29,9 +29,8 @@ struct PreferencesView: View {
             Section {
                 Toggle("使用图库变更记录", isOn: $draft.incrementalHistory)
                 Toggle("隔离无法处理的照片", isOn: $draft.isolateFailures)
-                Stepper("提前上传 \(draft.prefetchBatches) 批", value: $draft.prefetchBatches, in: 0...2)
             } header: { Text("扫描") } footer: {
-                Text("提前上传会增加电脑临时磁盘占用，仅对新执行生效。分析和相簿确认仍按顺序进行。失败素材可在执行详情中单独重试。")
+                Text("手机持续上传，电脑按容量自动调节接收速度，分析和相簿同步分别进行。失败素材可在执行详情中单独重试。")
             }
             Section {
                 Toggle("仅使用 Wi-Fi 连接服务器", isOn: $draft.wifiOnly)

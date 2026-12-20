@@ -47,7 +47,7 @@ struct SettingsView: View {
                 }.disabled(address.isEmpty)
             }
         }
-        .disabled(model.loading)
+        .disabled(model.loading || model.running || model.syncing != nil)
         .navigationBarBackButtonHidden(model.loading)
         .navigationTitle("连接设置")
         .onAppear {
@@ -93,8 +93,20 @@ struct ScanForm: View {
                     LabeledContent("每批上限", value: "\(task.batchSize) 张")
                     LabeledContent("任务标识", value: String(task.id.prefix(8)))
                 }
+                Section {
+                    NavigationLink("任务产出相簿", value: Screen.outputs(task.id))
+                }
                 if let run = task.latest {
                     RunSummary(run: run)
+                    Section {
+                        NavigationLink("分析批次 · \(run.batchCount)", value: Screen.run(run.id))
+                        if let error = model.syncErrors[run.id] {
+                            Text(error).foregroundStyle(.orange)
+                            Button("重试相簿同步") { model.retrySync(run.id) }
+                        } else if model.syncing == run.id {
+                            Label("正在同步系统相簿", systemImage: "arrow.triangle.2.circlepath")
+                        }
+                    }
                     if run.failed > 0 { FailureSection(run: run) }
                     Section {
                         NavigationLink("执行历史", value: Screen.history(task.id))
@@ -119,25 +131,25 @@ struct ScanForm: View {
                         ForEach(Mode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
                     }.pickerStyle(.segmented)
                     Text(spec.analysisMode.hint).font(.footnote).foregroundStyle(.secondary)
-                    Picker("每批上限", selection: $draft.batchSize) {
-                        ForEach([100, 500, 1000], id: \.self) { size in Text("\(size) 张").tag(size) }
-                    }
+                    Text("批次由电脑按配置自动划分。").font(.footnote).foregroundStyle(.secondary)
                 }
             }
-            Section {
-                if task?.active?.needsSelection == true {
-                    Text("上次清单未封存，本次将重新选取照片并替换草稿。").foregroundStyle(.orange)
-                }
-                if mustPick {
-                    PhotosPicker(selection: $selection, maxSelectionCount: nil, matching: .images,
-                                 photoLibrary: .shared()) {
-                        Label(selection.isEmpty ? "选择照片" : "已选择 \(selection.count) 张", systemImage: "photo.on.rectangle")
+            if task?.active?.uploadFinished != true {
+                Section {
+                    if task?.active?.needsSelection == true {
+                        Text("将核对上次清单。照片内容或顺序未变时从断点继续，变化时重新提交清单。").foregroundStyle(.orange)
                     }
+                    if mustPick {
+                        PhotosPicker(selection: $selection, maxSelectionCount: nil, matching: .images,
+                                     photoLibrary: .shared()) {
+                            Label(selection.isEmpty ? "选择照片" : "已选择 \(selection.count) 张", systemImage: "photo.on.rectangle")
+                        }
+                    }
+                    Button(submitTitle) { confirming = true }
+                        .disabled(model.stopping || (task.map { model.queued($0) } ?? false) || name.isEmpty || name.unicodeScalars.count > 60 || (mustPick && selection.isEmpty))
+                } footer: {
+                    Text("截图只传缩略图。每批分析完成后会将照片添加到任务专属相簿，保留原片。电脑默认单独保留异常素材 7 天，可能包含位置和音频。运行时请保持 App 在前台。")
                 }
-                Button(submitTitle) { confirming = true }
-                    .disabled(model.stopping || (task.map { model.queued($0) } ?? false) || name.isEmpty || name.unicodeScalars.count > 60 || (mustPick && selection.isEmpty))
-            } footer: {
-                Text("截图只传缩略图。每批分析完成后会将照片添加到任务专属相簿，保留原片。运行时请保持 App 在前台。")
             }
         }
         .navigationTitle(task == nil ? "新建任务" : "任务详情")
@@ -170,18 +182,21 @@ struct RunSummary: View {
             LabeledContent("状态", value: run.phase)
             LabeledContent("清单", value: "\(run.received) / \(run.expected)")
             LabeledContent("已跳过", value: "\(run.skipped)")
-            LabeledContent("已上传", value: "\(run.uploaded)")
-            LabeledContent("已分析", value: "\(run.analyzed)")
-            LabeledContent("已同步", value: "\(run.synced)")
+            LabeledContent("上传", value: "\(run.uploadStatus.title) · \(run.uploaded) 张")
+            LabeledContent("分析", value: "\(run.analysisStatus.title) · \(run.analyzed) 张")
+            LabeledContent("相簿同步", value: "\(run.syncStatus.title) · \(run.synced) 张")
             LabeledContent("异常隔离", value: "\(run.failed)")
-            LabeledContent("预上传窗口", value: "\(run.prefetchBatches) 批")
+            if let analysis = run.analysisBatch, let number = analysis.number {
+                LabeledContent("电脑分析", value: "第 \(number) 批 · \(phaseLabel(analysis.status))")
+            }
+            LabeledContent("等待同步", value: "\(run.readyBatches ?? 0) 批")
+            if let issue = run.analysisError { Text("分析异常 · " + issue).foregroundStyle(.red) }
             if let links = run.crossBatchCount {
                 LabeledContent("跨批连拍备选", value: "\(links) 张")
             }
             if let batch = run.currentBatch, let number = batch.number {
-                LabeledContent("当前批次", value: "\(number) / \(run.batchCount)")
-                LabeledContent("本批已收", value: "\(batch.uploadedCount) / \(batch.totalCount)")
-                if let error = batch.error { Text(error).foregroundStyle(.red) }
+                LabeledContent("最早未同步批次", value: "\(number) / \(run.batchCount)")
+                LabeledContent("该批状态", value: phaseLabel(batch.status))
             }
         }
     }
@@ -225,6 +240,20 @@ struct RunView: View {
             if let run {
                 RunSummary(run: run)
                 if run.failed > 0 { FailureSection(run: run) }
+                if let batches = run.batches {
+                    Section("分析批次") {
+                        ForEach(batches, id: \.batchId) { batch in
+                            NavigationLink(value: Screen.batch(batch.batchId)) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text("第 \(batch.number ?? 0) 批 · \(phaseLabel(batch.status))")
+                                    Text("已收 \(batch.uploadedCount) / \(batch.totalCount) · 已检测 \(batch.processedCount ?? 0) · 异常 \(batch.failedCount)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    if let error = batch.error { Text(error).foregroundStyle(.red) }
+                                }
+                            }
+                        }
+                    }
+                }
                 if let albums = run.albums, !albums.isEmpty {
                     Section("相簿分类") {
                         ForEach(albums.keys.sorted(), id: \.self) { name in
@@ -237,8 +266,14 @@ struct RunView: View {
         }
         .navigationTitle("执行详情")
         .task {
-            do { run = try await model.details(id) }
-            catch { failure = error.localizedDescription }
+            do {
+                repeat {
+                    let latest = try await model.details(id)
+                    run = latest
+                    if latest.state == "COMPLETED" { break }
+                    try await Task.sleep(for: .seconds(5))
+                } while !Task.isCancelled
+            } catch { if !Task.isCancelled { failure = error.localizedDescription } }
         }
     }
 }

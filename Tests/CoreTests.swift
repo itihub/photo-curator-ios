@@ -7,7 +7,6 @@ final class CoreTests: XCTestCase {
         struct Fixture: Decodable {
             let tasks: [ScanTask]
             let run, completed: Run
-            let manifest: Manifest
             let status: BatchStatus
             let results: Results
             let bindings: [String: AlbumBinding]
@@ -15,16 +14,15 @@ final class CoreTests: XCTestCase {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "scan", withExtension: "json"))
         let sample = try Wire.decode(Fixture.self, from: Data(contentsOf: url))
         let task = try XCTUnwrap(sample.tasks.first)
-        let batch = try XCTUnwrap(sample.run.sessions?.first)
+        let batch = try XCTUnwrap(sample.run.batches?.first)
         XCTAssertEqual(task.active?.id, sample.run.id)
         XCTAssertEqual(task.batchSize, 500)
         XCTAssertEqual(batch.totalCount, 1)
-        let ids = try sample.manifest.checkedIds(for: sample.run.id, count: batch.totalCount)
         XCTAssertEqual(try sample.status.next(mode: task.analysisMode, total: 1), .sync)
-        try sample.results.validate(session: batch.sessionId, mode: task.analysisMode, ids: ids)
+        try sample.results.validate(batch: batch.batchId, run: sample.run.id, mode: task.analysisMode, count: 1, failed: 0)
         XCTAssertNotNil(sample.bindings["🤖截图"])
         XCTAssertEqual(sample.completed.synced, 1)
-        XCTAssertEqual(sample.completed.sessions?.first?.status, "SYNCED")
+        XCTAssertEqual(sample.completed.batches?.first?.status, "SYNCED")
     }
 
     func testAddressAndKeyIsolation() throws {
@@ -81,11 +79,11 @@ final class CoreTests: XCTestCase {
         let screenshot = Results.Group(albumName: "🤖截图", localIds: ["a"])
         func result(_ id: String) -> Results {
             let review = Results.Group(albumName: "🤖待清理-杂物", localIds: [id])
-            return Results(sessionId: "s", analysisMode: .quick, albums: [screenshot, review], summary: summary, failedIds: [])
+            return Results(batchId: "s", runId: "r", localIds: ["a", "b"], analysisMode: .quick, albums: [screenshot, review], summary: summary, failedIds: [])
         }
-        try result("b").validate(session: "s", mode: .quick, ids: ["a", "b"])
+        try result("b").validate(batch: "s", run: "r", mode: .quick, count: 2, failed: 0)
         for id in ["a", "unknown"] {
-            XCTAssertThrowsError(try result(id).validate(session: "s", mode: .quick, ids: ["a", "b"]))
+            XCTAssertThrowsError(try result(id).validate(batch: "s", run: "r", mode: .quick, count: 2, failed: 0))
         }
     }
 

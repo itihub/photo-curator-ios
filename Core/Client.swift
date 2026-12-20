@@ -102,10 +102,25 @@ final class Client {
         return try await send(req, replayable: RetryPolicy.canReplay(path: path, body: data))
     }
 
-    /// 系统可能仍在上传上次进程提交的文件。等待同一批次的传输结束后，再读取 missing。
-    func waitForTransfers(sessionId: String) async throws {
+    /// 首次写入前确认支持持续上传，避免在旧服务端误建任务。
+    @discardableResult
+    func checkVersion() async throws -> (upload: Int, pending: Int) {
+        struct Capability: Decodable { let protocolVersion, maxUploadFiles, maxPendingSize: Int }
+        do {
+            let value: Capability = try await get("system/info")
+            guard value.protocolVersion == 4, value.maxUploadFiles > 0, value.maxPendingSize > 0 else {
+                throw Problem("请连接支持协议 4 的照片整理服务端。")
+            }
+            return (value.maxUploadFiles, value.maxPendingSize)
+        } catch let issue as HTTPFailure where issue.status == 404 {
+            throw Problem("此服务器尚未启用持续上传，请连接新版服务器。")
+        }
+    }
+
+    /// 同一执行的后台传输结束后，再向服务器取缺失清单。
+    func waitForTransfers(runId: String) async throws {
         #if os(iOS)
-        let req = try request("sessions/\(sessionId)/photos", post: true)
+        let req = try request("runs/\(runId)/photos", post: true)
         try await BackgroundTransfers.shared.waitForExisting(req)
         #endif
     }
@@ -119,9 +134,9 @@ final class Client {
         return try await session.upload(for: request, fromFile: file)
     }
 
-    func upload(_ items: [Material], sessionId: String, folder: URL) async throws -> Int {
+    func upload(_ items: [Material], runId: String, folder: URL) async throws -> Int {
         struct Receipt: Decodable { let uploadedCount: Int }
-        let path = "sessions/\(sessionId)"
+        let path = "runs/\(runId)"
         var req = try request("\(path)/photos", post: true)
         let file: URL
         #if os(iOS)
@@ -153,7 +168,8 @@ final class Client {
                     try await backoff(after: error, retry: retry)
                 }
                 // 超时可能只是回执丢失，重新查询实际落库的 ID，绝不凭累计张数重发整组。
-                let snapshot: Manifest = try await get("\(path)/manifest")
+                let snapshot: Manifest = try await post("\(path)/check", ["local_ids": items.map { $0.metadata.localId }])
+                guard snapshot.runId == runId else { throw Problem("上传回执与执行不一致。") }
                 let state = try RetryPolicy.reconcile(ids: items.map { $0.metadata.localId },
                                                       all: snapshot.localIds, missing: snapshot.missing,
                                                       failed: snapshot.failedIds)
@@ -169,27 +185,27 @@ final class Client {
     }
 
     func acknowledge(_ id: String, action: String) async throws {
-        struct Receipt: Decodable { let sessionId: String }
-        guard ["commit", "ack"].contains(action) else { throw Problem("不支持的批次操作。") }
-        let req = try request("sessions/\(id)/\(action)", post: true)
+        struct Receipt: Decodable { let batchId: String }
+        guard ["retry", "ack"].contains(action) else { throw Problem("不支持的批次操作。") }
+        let req = try request("batches/\(id)/\(action)", post: true)
         var retry = 0
         while true {
             try Task.checkCancellation()
             do {
                 let reply: Receipt = try read(await session.data(for: req))
-                guard reply.sessionId == id else { throw Problem("批次回执不匹配。") }
+                guard reply.batchId == id else { throw Problem("批次回执不匹配。") }
                 return
             } catch {
                 let conflict = (error as? HTTPFailure)?.status == 409
                 guard conflict || RetryPolicy.transient(error) else { throw error }
-                // ACK 可能已被服务端接收。避免重复 commit 已运行或已失败的分析。
-                let status: BatchStatus = try await get("sessions/\(id)/status")
+                // ACK 可能已被服务端接收。避免重复提交 已运行或已失败的分析。
+                let status: BatchStatus = try await get("batches/\(id)/status")
                 if status.status == "SYNCED" { return }
-                if action == "commit", ["QUEUED", "RUNNING_L1", "RUNNING_L2", "READY"].contains(status.status) {
+                if action == "retry", ["QUEUED", "RUNNING_L1", "RUNNING_L2", "READY"].contains(status.status) {
                     return
                 }
                 guard !conflict, retry < retries,
-                      status.status == (action == "commit" ? "UPLOADING" : "READY") else { throw error }
+                      action == "ack", status.status == "READY" else { throw error }
                 retry += 1
                 try await backoff(after: error, retry: retry)
             }

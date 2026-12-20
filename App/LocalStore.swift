@@ -90,6 +90,32 @@ final class LocalStore {
         try? write(data, key: "token:\(namespace(connection))\n\(taskId)")
     }
 
+    // 本机快照在上传结束后先暂存。只有同一次执行全部确认，才能推进增量游标。
+    private struct Candidate: Codable {
+        let runId: String
+        let token: Data
+    }
+
+    func stage(_ token: Data?, run: Run, connection: Connection) {
+        let key = "candidate:\(namespace(connection))\n\(run.taskId)"
+        saveToken(nil, for: run.taskId, connection: connection)
+        guard let token, run.failed == 0 else {
+            try? write(nil, key: key)
+            return
+        }
+        try? write(JSONEncoder().encode(Candidate(runId: run.id, token: token)), key: key)
+        promote(run, connection: connection)
+    }
+
+    func promote(_ run: Run, connection: Connection) {
+        guard run.state == "COMPLETED", run.failed == 0 else { return }
+        let key = "candidate:\(namespace(connection))\n\(run.taskId)"
+        guard let data = read(key), let candidate = try? JSONDecoder().decode(Candidate.self, from: data),
+              candidate.runId == run.id else { return }
+        saveToken(candidate.token, for: run.taskId, connection: connection)
+        try? write(nil, key: key)
+    }
+
     func queue(connection: Connection) -> Data? {
         read("queue:\(namespace(connection))")
     }

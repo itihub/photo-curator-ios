@@ -1,6 +1,6 @@
 import Foundation
 
-/// 这些值只限制本机资源。分析批次上限由服务端任务决定，预上传窗口在创建执行时固定。
+/// 这些值只限制本机资源。分析批次上限由服务端任务决定。
 struct PerformanceSettings: Codable, Equatable {
     var quickReads = 4
     var hdReads = 2
@@ -12,7 +12,6 @@ struct PerformanceSettings: Codable, Equatable {
     var quickPreload = 32
     var hdPreload = 4
     var livePreload = 2
-    var prefetchBatches = 0
     var maxRetries = 3
     var wifiOnly = true
     var backgroundUploads = false

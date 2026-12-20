@@ -8,7 +8,8 @@ final class QueueTests: XCTestCase {
          "name":"Test","latest":{"run_id":"\(run)","task_id":"t","state":"\(state)","kind":"full",
          "status":"\(state)","generation":"\(generation)","created_at":1,"analysis_mode":"quick",
          "expected":1,"received":1,"failed":0,"skipped":0,"uploaded":0,"analyzed":0,"synced":0,
-         "batch_count":1,"prefetch_batches":0}}
+         "upload_status":"PENDING","analysis_status":"PENDING","sync_status":"PENDING",
+         "batch_count":1}}
         """
         return try Wire.decode(ScanTask.self, from: Data(json.utf8))
     }
@@ -22,11 +23,11 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(try restored.plan(using: [])?.spec.requestId, entry.id)
         let draft = try task(entry, run: "r", state: "MANIFEST", generation: entry.id)
         let plan = try XCTUnwrap(restored.plan(using: [draft]))
-        XCTAssertNotEqual(plan.generation, entry.id)
+        XCTAssertEqual(plan.generation, entry.id)
         restored.rememberDraft(try XCTUnwrap(draft.active))
-        let resumed = try task(entry, run: "r", state: "ACTIVE", generation: plan.generation)
+        let resumed = try task(entry, run: "r", state: "ACTIVE", generation: "rebuilt")
         XCTAssertEqual(try restored.plan(using: [resumed])?.existing?.active?.id, "r")
-        let done = try task(entry, run: "r", state: "COMPLETED", generation: plan.generation)
+        let done = try task(entry, run: "r", state: "COMPLETED", generation: "rebuilt")
         XCTAssertNil(try restored.plan(using: [done]))
         let other = try task(entry, run: "another", state: "ACTIVE", generation: "different")
         XCTAssertThrowsError(try restored.plan(using: [other]))
@@ -37,10 +38,10 @@ final class QueueTests: XCTestCase {
         XCTAssertThrowsError(try wrong.checkedIds(for: "r", count: 1))
         let group = Results.Group(albumName: "🤖截图", localIds: ["a"])
         let summary = Results.Summary(total: 0, keep: 0, toReview: 0)
-        let bad = Results(sessionId: "s", analysisMode: .hd, albums: [group], summary: summary, failedIds: ["a"])
-        XCTAssertThrowsError(try bad.validate(session: "s", mode: .hd, ids: ["a"]))
-        let none = Results(sessionId: "s", analysisMode: .hd, albums: [], summary: summary, failedIds: ["a"])
-        try none.validate(session: "s", mode: .hd, ids: ["a"])
+        let bad = Results(batchId: "s", runId: "r", localIds: ["a"], analysisMode: .hd, albums: [group], summary: summary, failedIds: ["a"])
+        XCTAssertThrowsError(try bad.validate(batch: "s", run: "r", mode: .hd, count: 1, failed: 1))
+        let none = Results(batchId: "s", runId: "r", localIds: ["a"], analysisMode: .hd, albums: [], summary: summary, failedIds: ["a"])
+        try none.validate(batch: "s", run: "r", mode: .hd, count: 1, failed: 1)
     }
 
     func testPollingAdaptsAndRecovers() {
