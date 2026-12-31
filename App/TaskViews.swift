@@ -17,11 +17,14 @@ struct SettingsView: View {
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField("API Key", text: $key).textInputAutocapitalization(.never).autocorrectionDisabled()
             } header: { Text("局域网服务器") } footer: {
-                Text("填写根地址。当前地址留空密钥可沿用已保存的密钥。HTTP 将明文传输照片和密钥，请仅连接可信的本地网络。")
+                Text("填写根地址。原地址可留空密钥，换地址需重新输入 API Key。HTTP 将明文传输照片和密钥，请仅连接可信的本地网络。")
             }
+            .disabled(model.testingConnection)
             DiscoverySection(address: $address, key: $key)
+                .disabled(model.testingConnection)
             Section {
                 NavigationLink("性能与后台") { PreferencesView() }
+                    .disabled(model.loading || model.running || model.syncing != nil)
             }
             Section {
                 Text(device).font(.footnote.monospaced()).textSelection(.enabled)
@@ -33,22 +36,32 @@ struct SettingsView: View {
             } header: { Text("本机标识") } footer: {
                 Text("长按复制并留存 UUID。仅在同一台手机恢复历史任务时修改。请勿同时运行两个客户端。")
             }
+            .disabled(model.testingConnection)
             Section {
-                Button {
-                    Task {
-                        await model.connect(address: address, key: key, device: device)
-                        key = ""
-                    }
-                } label: {
+                if model.testingConnection {
                     HStack {
-                        Text("测试连接并保存")
-                        if model.loading { Spacer(); ProgressView() }
+                        ProgressView()
+                        Text("正在测试连接…")
+                        Spacer()
+                        Button("取消测试", role: .cancel) { model.cancelConnectionTest() }
+                            .buttonStyle(.borderless)
                     }
-                }.disabled(address.isEmpty)
+                } else {
+                    Button("测试连接并保存") {
+                        let secret = key
+                        key = ""
+                        Task { await model.connect(address: address, key: secret, device: device) }
+                    }
+                    .disabled(address.isEmpty || model.running || model.syncing != nil)
+                }
+            } footer: {
+                if model.running {
+                    Text("请先在首页暂停上传，或等上传完成后再切换服务器。")
+                } else if model.syncing != nil {
+                    Text("正在同步相簿，完成后即可切换服务器。")
+                }
             }
         }
-        .disabled(model.loading || model.running || model.syncing != nil)
-        .navigationBarBackButtonHidden(model.loading)
         .navigationTitle("连接设置")
         .onAppear {
             guard !initialized else { return }

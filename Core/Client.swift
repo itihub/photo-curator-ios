@@ -20,15 +20,19 @@ final class Client {
     private let wifiOnly: Bool
     private let backgroundUploads: Bool
 
+    enum Purpose { case transfer, connectionCheck }
+
     init(_ connection: Connection, settings: PerformanceSettings = PerformanceSettings(),
-         configuration: URLSessionConfiguration = .ephemeral) {
+         configuration: URLSessionConfiguration = .ephemeral, purpose: Purpose = .transfer) {
         self.connection = connection
-        retries = max(0, min(8, settings.maxRetries))
+        let checking = purpose == .connectionCheck
+        retries = checking ? 0 : max(0, min(8, settings.maxRetries))
         wifiOnly = settings.wifiOnly
         backgroundUploads = settings.backgroundUploads
         let config = configuration
-        config.timeoutIntervalForRequest = 180
-        config.timeoutIntervalForResource = 900
+        // 连接检查不等待网络恢复，也不套用大文件上传的超时和重试策略。
+        config.timeoutIntervalForRequest = checking ? 6 : 180
+        config.timeoutIntervalForResource = checking ? 6 : 900
         config.urlCache = nil
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
@@ -100,6 +104,17 @@ final class Client {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = data
         return try await send(req, replayable: RetryPolicy.canReplay(path: path, body: data))
+    }
+
+    /// 启动刷新和手动保存都要确认协议与任务访问权限，检查结束即释放临时会话。
+    static func probe(_ connection: Connection, settings: PerformanceSettings,
+                      configuration: URLSessionConfiguration = .ephemeral) async throws -> [ScanTask] {
+        let client = Client(connection, settings: settings, configuration: configuration, purpose: .connectionCheck)
+        try await client.checkVersion()
+        try Task.checkCancellation()
+        let list: [ScanTask] = try await client.get("tasks")
+        try Task.checkCancellation()
+        return list
     }
 
     /// 首次写入前确认支持持续上传，避免在旧服务端误建任务。

@@ -49,7 +49,10 @@ private final class WorkflowProtocol: URLProtocol, @unchecked Sendable {
 
 /// 模拟已经上传过一张的执行。后续每页一张，第一批未同步时允许继续上传第二批。
 private actor WorkflowFixture: PhotoSource {
-    enum Scenario { case continuous, rejectedPhoto, invalidMetadata, albumError, offlinePhoto, resume, changed, emptyIncrement }
+    enum Scenario {
+        case continuous, rejectedPhoto, invalidMetadata, albumError, offlinePhoto, resume, changed, emptyIncrement
+        case unavailableInfo, unavailableTasks, emptyTasks
+    }
     let scenario: Scenario
     private(set) var events: [String] = []
     private(set) var prepared: [String] = []
@@ -124,7 +127,13 @@ private actor WorkflowFixture: PhotoSource {
         let path = request.url?.path ?? ""
         events.append(path)
         switch path {
-        case "/api/v1/system/info": return try json(["protocol_version": 4, "max_upload_files": 20, "max_pending_size": 100])
+        case "/api/v1/system/info":
+            if scenario == .unavailableInfo { return try json(["detail": "offline"], 503) }
+            return try json(["protocol_version": 4, "max_upload_files": 20, "max_pending_size": 100])
+        case "/api/v1/tasks" where scenario == .unavailableTasks:
+            return try json(["detail": "busy"], 503)
+        case "/api/v1/tasks" where scenario == .emptyTasks:
+            return (200, Data("[]".utf8))
         case "/api/v1/tasks/task/runs":
             let body = try fields(of: request)
             XCTAssertEqual(body["expected"] as? Int, 0)
@@ -233,6 +242,54 @@ final class WorkflowTests: XCTestCase {
         let run = try await flow.execute(plan)
         if sync { try await AlbumSync(api: api, photos: fixture).apply(run) }
         return run
+    }
+
+    func testConnectionProbeChecksEachEndpointOnceWithoutUploadRetries() async throws {
+        for scenario in [WorkflowFixture.Scenario.unavailableInfo, .unavailableTasks, .emptyTasks] {
+            let fixture = WorkflowFixture(scenario)
+            let host = UUID().uuidString.lowercased() + ".invalid"
+            WorkflowProtocol.register(fixture, at: host)
+            defer { WorkflowProtocol.register(nil, at: host) }
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [WorkflowProtocol.self]
+            let connection = Connection(address: "https://" + host, key: "example", device: "example")
+            var settings = PerformanceSettings()
+            settings.maxRetries = 1
+            do {
+                let list = try await Client.probe(connection, settings: settings, configuration: config)
+                XCTAssertEqual(scenario, .emptyTasks)
+                XCTAssertTrue(list.isEmpty)
+            } catch let failure as HTTPFailure {
+                XCTAssertNotEqual(scenario, .emptyTasks)
+                XCTAssertEqual(failure.status, 503)
+            }
+            let paths = await fixture.events
+            let info = "/api/v1/system/info"
+            XCTAssertEqual(paths, scenario == .unavailableInfo ? [info] : [info, "/api/v1/tasks"])
+            XCTAssertEqual(config.timeoutIntervalForRequest, 6)
+            XCTAssertEqual(config.timeoutIntervalForResource, 6)
+            XCTAssertFalse(config.allowsCellularAccess)
+        }
+    }
+
+    func testCancelledProbeDoesNotContactServer() async throws {
+        let host = UUID().uuidString.lowercased() + ".invalid"
+        let fixture = WorkflowFixture(.emptyTasks)
+        WorkflowProtocol.register(fixture, at: host)
+        defer { WorkflowProtocol.register(nil, at: host) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [WorkflowProtocol.self]
+        let connection = Connection(address: "https://" + host, key: "example", device: "example")
+        let check = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await Client.probe(connection, settings: PerformanceSettings(), configuration: config)
+        }
+        do {
+            _ = try await check.value
+            XCTFail("取消后不能继续验证连接")
+        } catch is CancellationError {}
+        let paths = await fixture.events
+        XCTAssertTrue(paths.isEmpty)
     }
 
     func testResumeUsesReceivedAndRestartsOnlyChangedDraft() async throws {

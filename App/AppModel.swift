@@ -18,7 +18,13 @@ struct AlbumQuestion: Identifiable {
 @MainActor
 final class AppModel: ObservableObject {
     static let shared = AppModel()
-    @Published var tab: AppTab = .home
+    @Published var tab: AppTab = .home {
+        didSet {
+            guard tab != oldValue else { return }
+            if tab == .settings { cancelRefresh() }
+            if oldValue == .settings { cancelConnectionTest() }
+        }
+    }
     @Published var homePath: [Screen] = []
     @Published private(set) var syncErrors: [String: String] = [:]
     @Published private(set) var syncing: String?
@@ -29,7 +35,11 @@ final class AppModel: ObservableObject {
     @Published private(set) var tasks: [ScanTask] = []
     @Published private(set) var connection: Connection?
     @Published private(set) var online = false
-    @Published private(set) var loading = false
+    @Published private var refreshCheck: Task<[ScanTask], Error>?
+    @Published private var connectionTest: Task<[ScanTask], Error>?
+    var testingConnection: Bool { connectionTest != nil }
+    var refreshing: Bool { refreshCheck != nil }
+    var loading: Bool { refreshing || testingConnection }
     @Published private(set) var progress: ProgressUpdate?
     @Published private(set) var stopping = false
     @Published var errorText: String?
@@ -84,15 +94,33 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private func cancelRefresh() {
+        refreshCheck?.cancel()
+        refreshCheck = nil
+    }
+
+    func cancelConnectionTest() {
+        connectionTest?.cancel()
+        connectionTest = nil
+    }
+
     func connect(address: String, key: String, device: String) async {
-        guard !loading, !running, syncing == nil else { return }
-        loading = true
-        defer { loading = false }
+        guard tab == .settings, !testingConnection, !running, syncing == nil else { return }
+        cancelRefresh()
+        let config: Connection
         do {
-            let config = try Connection.prepare(address: address, key: key, device: device, saved: connection)
-            let server = Client(config, settings: settings)
-            try await server.checkVersion()
-            let list: [ScanTask] = try await server.get("tasks")
+            config = try Connection.prepare(address: address, key: key, device: device, saved: connection)
+        } catch {
+            errorText = error.localizedDescription
+            return
+        }
+        let check = Task { try await Client.probe(config, settings: settings) }
+        connectionTest = check
+        // 取消后可立即重试。旧请求即使稍后才返回，也不能保存配置或清除新测试。
+        defer { if connectionTest == check { connectionTest = nil } }
+        do {
+            let list = try await check.value
+            guard connectionTest == check, !Task.isCancelled else { return }
             if config.device != (connection?.device ?? initialDevice), list.isEmpty {
                 throw Problem("未找到该设备的任务，请核对原设备 UUID。")
             }
@@ -101,36 +129,45 @@ final class AppModel: ObservableObject {
             syncErrors = [:]
             clocks = [:]
             homePath = []
-            tab = .home
             connection = config
             restoreQueue(config)
-            api = server
+            api = Client(config, settings: settings)
             online = true
             display(list, connection: config)
             notice = "连接成功，配置已保存到本机钥匙串。"
             path = []
-        } catch { errorText = error.localizedDescription }
+            connectionTest = nil
+            tab = .home
+        } catch {
+            guard connectionTest == check, !Task.isCancelled else { return }
+            errorText = error.localizedDescription
+        }
     }
 
-    func refresh() async {
+    func refresh(automatic: Bool = false) async {
         // 后台唤醒时钥匙串可能尚未解锁，返回前台后再取一次。
         if connection == nil, let saved = try? Keychain.load() {
             connection = saved
             api = Client(saved, settings: settings)
             restoreQueue(saved)
         }
-        guard let api, let connection, !running, !loading else { return }
-        loading = true
-        defer { loading = false }
+        guard let connection, tab != .settings, !running, !loading, !Task.isCancelled else { return }
+        revision += 1
+        let check = Task { try await Client.probe(connection, settings: settings) }
+        refreshCheck = check
+        defer { if refreshCheck == check { refreshCheck = nil } }
         do {
-            try await api.checkVersion()
-            revision += 1
-            display(try await api.get("tasks"), connection: connection)
+            let list = try await withTaskCancellationHandler {
+                try await check.value
+            } onCancel: { check.cancel() }
+            guard refreshCheck == check, !Task.isCancelled else { return }
+            display(list, connection: connection)
             online = true
         } catch {
-            if Task.isCancelled { return }
+            guard refreshCheck == check, !Task.isCancelled else { return }
             online = false
-            errorText = error.localizedDescription
+            // 自动检查只更新首页状态，不让旧地址的错误弹窗打断编辑。
+            if !automatic { errorText = error.localizedDescription }
         }
     }
 
@@ -270,7 +307,7 @@ final class AppModel: ObservableObject {
             stopping = false
             currentWork = nil
             saveQueue()
-            if !background || UIApplication.shared.applicationState == .active { Task { await self.refresh() } }
+            if !background || UIApplication.shared.applicationState == .active { Task { await self.refresh(automatic: true) } }
         }
     }
 
@@ -344,12 +381,12 @@ final class AppModel: ObservableObject {
 
     /// 前台独立观察执行。上传暂停、切换到其他任务、相簿写入失败互不阻塞。
     func observeRuns() async {
-        await refresh()
+        await refresh(automatic: true)
         while !Task.isCancelled {
             var delay = 10.0
             // 无活动执行时停止访问服务器。新上传、手动刷新或返回前台可恢复观察。
             let active = tasks.contains { $0.active?.state == "ACTIVE" }
-            if !running && !active {
+            if !running && (!online || !active || tab == .settings) {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 continue
             }
@@ -358,11 +395,11 @@ final class AppModel: ObservableObject {
                 do {
                     let list = try await polledTasks(api)
                     try Task.checkCancellation()
-                    if version == revision, api === self.api, !loading {
+                    if version == revision, api === self.api, !loading, running || tab != .settings {
                         display(list, connection: config)
                         delay = running ? 3 : 10
                         for task in list {
-                            guard !Task.isCancelled, api === self.api, !loading else { break }
+                            guard !Task.isCancelled, api === self.api, !loading, running || tab != .settings else { break }
                             guard let run = task.active, run.state == "ACTIVE" else { continue }
                             guard let head = run.currentBatch else { continue }
                             if head.status == "READY", syncErrors[run.id] == nil {

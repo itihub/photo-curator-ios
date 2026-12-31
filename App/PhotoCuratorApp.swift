@@ -39,6 +39,7 @@ struct PhotoCuratorApp: App {
             .onChange(of: phase) { _, current in
                 if current == .background {
                     model.answer(false)
+                    model.cancelConnectionTest()
                     BackgroundCoordinator.shared.schedule()
                 }
             }
@@ -160,13 +161,19 @@ struct Dashboard: View {
 
 struct ServerCard: View {
     @EnvironmentObject var model: AppModel
+    private var connectionTitle: String {
+        if model.refreshing { return "正在检查连接…" }
+        if model.online { return "服务器已连接" }
+        return model.connection == nil ? "连接整理服务器" : "服务器未连接"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 Image("Logo").resizable().frame(width: 48, height: 48)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(model.online ? "服务器已连接" : "连接整理服务器").font(.headline)
+                    Text(connectionTitle).font(.headline)
                     Text(model.connection?.address ?? "让 iPhone 与电脑加入同一局域网")
                         .font(.caption).foregroundStyle(.white.opacity(0.78))
                 }
@@ -185,7 +192,7 @@ struct ServerCard: View {
                 Button { model.tab = .settings } label: {
                     Label("设置连接", systemImage: "network")
                 }
-                .buttonStyle(.bordered).tint(.white).disabled(model.loading)
+                .buttonStyle(.bordered).tint(.white)
             }
         }
         .foregroundStyle(.white).padding(20)
